@@ -40,7 +40,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     organize.add_argument(
         "--intervalo",
-        type=float,
+        type=_positive_seconds,
         default=10,
         help="segundos entre verificações no modo monitorar (padrão: 10)",
     )
@@ -49,6 +49,13 @@ def build_parser() -> argparse.ArgumentParser:
     undo.add_argument("pasta", type=Path, help="pasta que foi organizada")
 
     return parser
+
+
+def _positive_seconds(text: str) -> float:
+    value = float(text)
+    if not 0 < value < float("inf"):
+        raise argparse.ArgumentTypeError("precisa ser maior que zero")
+    return value
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -94,7 +101,7 @@ def main(argv: list[str] | None = None) -> int:
         for move in moves:
             print(f"[simulação] {move.source.name} -> {move.destination.relative_to(folder)}")
     else:
-        apply_moves(folder, moves)
+        moves = apply_moves(folder, moves)
 
     _print_summary(folder, moves, simulated=args.simular)
     return 0
@@ -104,11 +111,14 @@ def _watch(folder: Path, extension_map: dict[str, str], by_date: bool, interval:
     logger.info("Monitorando %s a cada %ss (Ctrl+C para parar).", folder, interval)
     try:
         while True:
-            moves = plan_moves(
-                folder, extension_map, by_date=by_date, min_age_seconds=WATCH_MIN_FILE_AGE_SECONDS
-            )
-            if moves:
-                apply_moves(folder, moves)
+            try:
+                moves = plan_moves(
+                    folder, extension_map, by_date=by_date, min_age_seconds=WATCH_MIN_FILE_AGE_SECONDS
+                )
+                if moves:
+                    apply_moves(folder, moves)
+            except OSError as error:  # ex.: um arquivo sumiu no meio da verificação
+                logger.warning("Verificação incompleta, tentando de novo: %s", error)
             time.sleep(interval)
     except KeyboardInterrupt:
         logger.info("Monitoramento encerrado.")

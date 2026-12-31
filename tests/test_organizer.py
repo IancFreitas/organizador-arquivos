@@ -1,5 +1,8 @@
+import errno
 import json
 import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -135,3 +138,115 @@ def test_invalid_config_raises_config_error(tmp_path, content):
 def test_missing_config_raises_config_error(tmp_path):
     with pytest.raises(ConfigError):
         load_extension_map(tmp_path / "nao-existe.toml")
+
+
+def fail_for(monkeypatch, name: str) -> None:
+    """Simula um arquivo aberto em outro programa: mover ``name`` dá PermissionError."""
+    real_rename = os.rename
+
+    def rename(source, destination):
+        if Path(source).name == name:
+            raise PermissionError(errno.EACCES, "em uso")
+        return real_rename(source, destination)
+
+    monkeypatch.setattr("organizador.organizer.os.rename", rename)
+
+
+def test_locked_file_does_not_stop_the_others(tmp_path, monkeypatch):
+    make_files(tmp_path, "a.png", "b.png")
+    fail_for(monkeypatch, "a.png")
+
+    done = apply_moves(tmp_path, plan_moves(tmp_path, EXTENSIONS))
+
+    assert [move.source.name for move in done] == ["b.png"]
+    assert (tmp_path / "a.png").is_file()
+    assert [path.name for path in (tmp_path / "Imagens").iterdir()] == ["b.png"]
+
+
+def test_file_is_copied_when_destination_is_on_another_disk(tmp_path, monkeypatch):
+    make_files(tmp_path, "a.png")
+
+    def rename(source, destination):
+        raise OSError(errno.EXDEV, "outro disco")
+
+    monkeypatch.setattr("organizador.organizer.os.rename", rename)
+    apply_moves(tmp_path, plan_moves(tmp_path, EXTENSIONS))
+
+    assert (tmp_path / "Imagens" / "a.png").is_file()
+    assert not (tmp_path / "a.png").exists()
+
+
+def test_undo_keeps_locked_file_in_history_to_retry(tmp_path, monkeypatch):
+    make_files(tmp_path, "a.png", "b.png")
+    apply_moves(tmp_path, plan_moves(tmp_path, EXTENSIONS))
+
+    with monkeypatch.context() as patched:
+        fail_for(patched, "a.png")
+        assert len(undo_last(tmp_path)) == 1
+
+    assert len(undo_last(tmp_path)) == 1
+    assert (tmp_path / "a.png").is_file()
+    assert not (tmp_path / HISTORY_FILE).exists()
+
+
+def test_moves_are_reported_when_history_cannot_be_saved(tmp_path, monkeypatch, caplog):
+    make_files(tmp_path, "foto.png")
+
+    def replace(source, destination):
+        raise PermissionError(errno.EACCES, "em uso")
+
+    monkeypatch.setattr("organizador.organizer.os.replace", replace)
+    done = apply_moves(tmp_path, plan_moves(tmp_path, EXTENSIONS))
+
+    assert len(done) == 1
+    assert "não será possível desfazer" in caplog.text
+
+
+def test_corrupted_history_is_set_aside(tmp_path):
+    make_files(tmp_path, "foto.png")
+    (tmp_path / HISTORY_FILE).write_text('[{"exec', encoding="utf-8")
+
+    apply_moves(tmp_path, plan_moves(tmp_path, EXTENSIONS))
+
+    assert len(undo_last(tmp_path)) == 1
+    assert (tmp_path / ".organizador-historico.corrompido.json").is_file()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="atributo de oculto só existe no Windows")
+def test_ignores_files_hidden_by_windows_attribute(tmp_path):
+    make_files(tmp_path, "desktop.ini")
+    subprocess.run(["attrib", "+h", str(tmp_path / "desktop.ini")], check=True)
+
+    assert plan_moves(tmp_path, EXTENSIONS) == []
+
+
+def test_config_saved_with_bom_is_loaded(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text('[categorias]\n"Vídeos" = ["mp4"]\n', encoding="utf-8-sig")
+
+    assert load_extension_map(config) == {".mp4": "Vídeos"}
+
+
+def test_config_in_another_encoding_raises_config_error(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_bytes('[categorias]\n"Vídeos" = ["mp4"]\n'.encode("cp1252"))
+
+    with pytest.raises(ConfigError, match="UTF-8"):
+        load_extension_map(config)
+
+
+@pytest.mark.parametrize("name", ["../Fotos", "/Fotos", "", "."])
+def test_category_outside_the_folder_raises_config_error(tmp_path, name):
+    config = tmp_path / "config.toml"
+    config.write_text(f'[categorias]\n"{name}" = ["jpg"]\n', encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="pasta"):
+        load_extension_map(config)
+
+
+def test_absolute_category_raises_config_error(tmp_path):
+    config = tmp_path / "config.toml"
+    config.write_text(f"[categorias]\n'{tmp_path / 'Fotos'}' = ['jpg']\n", encoding="utf-8")
+
+    with pytest.raises(ConfigError, match="pasta"):
+        load_extension_map(config)
