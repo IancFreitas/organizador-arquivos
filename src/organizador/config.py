@@ -38,10 +38,14 @@ def load_extension_map(config_path: Path | None = None) -> dict[str, str]:
         return build_extension_map(DEFAULT_CATEGORIES)
 
     try:
-        with config_path.open("rb") as file:
-            data = tomllib.load(file)
+        # utf-8-sig aceita o BOM que o Bloco de Notas pode gravar no começo do arquivo.
+        data = tomllib.loads(config_path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as error:
         raise ConfigError(f"Arquivo de configuração não encontrado: {config_path}") from error
+    except OSError as error:
+        raise ConfigError(f"Não foi possível ler {config_path}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise ConfigError(f"{config_path} precisa ser salvo com a codificação UTF-8.") from error
     except tomllib.TOMLDecodeError as error:
         raise ConfigError(f"TOML inválido em {config_path}: {error}") from error
 
@@ -50,6 +54,9 @@ def load_extension_map(config_path: Path | None = None) -> dict[str, str]:
         raise ConfigError(f"{config_path} precisa ter uma tabela [categorias] não vazia.")
 
     for name, extensions in categories.items():
+        folder = Path(name.strip())  # anchor cobre também "/Fotos" e "C:Fotos" no Windows
+        if not folder.parts or folder.anchor or ".." in folder.parts:
+            raise ConfigError(f"A categoria '{name}' precisa ser uma pasta dentro da pasta organizada.")
         if not isinstance(extensions, list) or not all(isinstance(e, str) for e in extensions):
             raise ConfigError(f"A categoria '{name}' deve ser uma lista de extensões (texto).")
 

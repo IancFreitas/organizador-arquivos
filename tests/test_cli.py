@@ -1,3 +1,5 @@
+import pytest
+
 from organizador.cli import main
 
 
@@ -47,3 +49,9 @@ def test_invalid_config_returns_error(tmp_path):
 
 def test_simulate_and_watch_cannot_be_combined(tmp_path):
     assert main(["organizar", str(tmp_path), "--simular", "--monitorar"]) == 1
+
+
+@pytest.mark.parametrize("interval", ["0", "-1", "nan"])
+def test_watch_interval_must_be_positive(tmp_path, interval):
+    with pytest.raises(SystemExit):
+        main(["organizar", str(tmp_path), "--monitorar", "--intervalo", interval])
